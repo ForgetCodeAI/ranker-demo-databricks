@@ -5,7 +5,73 @@ single CPU process. The demo scores ten products per search, saves and
 reloads a model, compares predictions and prints the top five products for
 a sample search. You can run it with Python alone. RSI is optional.
 
-## Run locally
+## Run the RSI ranker on Databricks
+
+Start here for [onboarding step 5](https://forgetcode.com/account/). This
+walkthrough uses the standalone ranker bundled with RSI. It trains on
+100 synthetic queries and measures NDCG@3 on 40 held-out queries.
+The separate LightGBM example below needs multiple files and a CSV.
+The RSI evaluation job accepts a self-contained Python program.
+
+### Setup
+
+Complete the [workspace setup](https://forgetcode.com/rsi/starter.html#databricks)
+first. You need active RSI access, Git, a Python 3.10+ environment with
+`forgetcode-rsi[tracking]==0.2.11`, a signed-in Codex CLI and a Databricks
+profile with access to the App, evaluation job, inbox and MLflow.
+Replace `company` with that profile. You can skip the admin steps if the
+workspace already has the App.
+
+Start in a scratch directory **outside this checkout** where
+`ranker-demo-databricks` does not exist. No clone is required.
+The command reads the job and inbox from the App and creates a fresh Git
+project with `ranker.py` and `rsi.py`. Inspect both files before continuing.
+
+```bash
+codex login status
+forgetcode-rsi init ranker-demo-databricks --databricks --profile company --template ranker --agent codex &&
+cd ranker-demo-databricks
+```
+
+### Baseline
+
+Validation sends code to a Databricks job and can incur charges. Even
+`run --dry-run` can publish App metadata.
+
+```bash
+forgetcode-rsi validate
+```
+
+Look for a baseline near 0.8737. Higher is better. Validation checks the
+evaluator. It does not call Codex.
+
+### Run with an intent
+
+Keep this terminal open. Codex runs on your machine and can send the prompt
+and code to your provider. Databricks evaluates the result. Both services
+can incur charges. Keep secrets out of the files and intent.
+
+```bash
+forgetcode-rsi run --intent "Improve NDCG@3 by tuning semantic_scale. Keep the evaluator fixed." --rounds 1 --branches 1 --attempts 1
+```
+
+### Review the result
+
+```bash
+forgetcode-rsi status
+forgetcode-rsi review
+```
+
+Compare the best score to the baseline and inspect the proposed change before
+using it. One attempt may score lower. Look up the run ID in the App and
+check the `ranker-demo-databricks` experiment in MLflow. Check for sync
+warnings if results are missing.
+
+For numeric search without Codex, replace the run command with
+`forgetcode-rsi run --agent local --rounds 1 --branches 1 --attempts 1`.
+Omit `--intent` in this mode. Evaluation still runs on Databricks.
+
+## Run LightGBM locally
 
 On macOS or Linux, use Python 3.12 and Git. On a Mac, install OpenMP with
 `brew install libomp` if needed. On Debian or Ubuntu the runtime is `libgomp1`.
@@ -136,7 +202,7 @@ assert report["test"]["ndcg_at_5"] > report["test"]["text_match_ndcg_at_5"]
 ## Optional local RSI validation
 
 Skip this for the standalone model. To run a single offline attempt, use
-`python -m pip install forgetcode-rsi==0.2.7` in the activated local environment.
+`python -m pip install forgetcode-rsi==0.2.11` in the activated local environment.
 Create the following local `rsi.py` at the project root.
 
 ```python
@@ -174,7 +240,7 @@ app with publishing enabled and grants you access to its target project.
 With the current Databricks CLI on your laptop, substitute the workspace host.
 
 ```bash
-python -m pip install 'forgetcode-rsi[publish]==0.2.7'
+python -m pip install 'forgetcode-rsi[publish]==0.2.11'
 databricks auth login --host https://YOUR-WORKSPACE-HOST --profile demo
 databricks current-user me --profile demo
 ```
@@ -185,7 +251,7 @@ and replace `LocalStateBackend()` with
 Use the actual app name and add `project_slug="..."` if required. Run
 `forgetcode-rsi run --agent local` and compare the run ID and score with
 **Past runs**. This sends run metadata and scores to the app. Training
-stays local. Keep credentials outside the repo. The private
-[pilot installer](https://github.com/ForgetCodeAI/forgetcode-rsi-databricks/blob/main/databricks/INSTALL.md)
-provisions separate paid infrastructure and runs its own example. It is
-unnecessary for this demo.
+stays local. Keep credentials outside the repo.
+
+For remote evaluation with the standalone ranker, follow
+[the RSI walkthrough](#run-the-rsi-ranker-on-databricks) above.
