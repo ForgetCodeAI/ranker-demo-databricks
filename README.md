@@ -22,15 +22,24 @@ profile with access to the App, evaluation job, inbox and MLflow.
 Replace `company` with that profile. You can skip the admin steps if the
 workspace already has the App.
 
-Start in a scratch directory **outside this checkout** where
-`ranker-demo-databricks` does not exist. No clone is required.
-The command reads the job and inbox from the App and creates a fresh Git
-project with `ranker.py` and `rsi.py`. Inspect both files before continuing.
+From this checkout’s root, run the following command beside [ranker.py](ranker.py).
+It creates only `rsi.py`. With the `DEFAULT` profile you can omit `--profile company`.
 
 ```bash
-codex login status
-forgetcode-rsi init ranker-demo-databricks --databricks --profile company --template ranker --agent codex &&
-cd ranker-demo-databricks
+forgetcode-rsi init --databricks --profile company
+```
+
+Compare your generated file with the [public rsi.py example](https://github.com/ForgetCodeAI/forgetcode-website/blob/main/examples/ranker-demo-databricks/reference/rsi.py).
+The example uses fictional settings. The CLI gets your job and inbox from
+the App. Review the generated file and keep workspace details out of public
+commits. If `rsi.py` or `research.py` exists, init stops without replacing it.
+
+Without a checkout, use this alternative where `demo` does not exist.
+RSI includes the same standalone ranker automatically.
+
+```bash
+forgetcode-rsi init demo --databricks --profile company &&
+cd demo
 ```
 
 ### Baseline
@@ -47,12 +56,14 @@ evaluator. It does not call Codex.
 
 ### Run with an intent
 
-Keep this terminal open. Codex runs on your machine and can send the prompt
+Check `codex login status` and keep this terminal open.
+The generated file defaults to numeric search. Use `--agent codex` for this
+intent run. Codex runs on your machine and can send the prompt
 and code to your provider. Databricks evaluates the result. Both services
 can incur charges. Keep secrets out of the files and intent.
 
 ```bash
-forgetcode-rsi run --intent "Improve NDCG@3 by tuning semantic_scale. Keep the evaluator fixed." --rounds 1 --branches 1 --attempts 1
+forgetcode-rsi run --agent codex --intent "Improve NDCG@3 by tuning semantic_scale. Keep the evaluator fixed." --rounds 1 --branches 1 --attempts 1
 ```
 
 ### Review the result
@@ -64,7 +75,7 @@ forgetcode-rsi review
 
 Compare the best score to the baseline and inspect the proposed change before
 using it. One attempt may score lower. Look up the run ID in the App and
-check the `ranker-demo-databricks` experiment in MLflow. Check for sync
+check the experiment named after your folder in MLflow. Check for sync
 warnings if results are missing.
 
 For numeric search without Codex, replace the run command with
@@ -203,6 +214,7 @@ assert report["test"]["ndcg_at_5"] > report["test"]["text_match_ndcg_at_5"]
 
 Skip this for the standalone model. To run a single offline attempt, use
 `python -m pip install forgetcode-rsi==0.2.11` in the activated local environment.
+Use a separate checkout without an existing `rsi.py` or `research.py`.
 Create the following local `rsi.py` at the project root.
 
 ```python
