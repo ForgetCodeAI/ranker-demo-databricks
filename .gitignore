@@ -9,3 +9,6 @@ artifacts/
 .env*
 .forgetcode-rsi/
 .DS_Store
+
+# Generated workspace-specific RSI configuration
+/rsi.py

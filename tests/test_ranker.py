@@ -1,62 +1,92 @@
+"""Offline checks for the model and the exact RSI 0.2.11 onboarding flow."""
+import contextlib
+import io
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from ranker_demo.__main__ import run
-from ranker_demo.data import CSV, FEATURES, generate, load
-from ranker_demo.metrics import ndcg_at_5
+import evaluator
+import ranker
+from forgetcode_rsi import DatabricksRuntime
+from forgetcode_rsi.__main__ import main, _project
 
 
-class RankerTests(unittest.TestCase):
-    def test_reproducible_csv(self):
-        with TemporaryDirectory() as tmp:
-            copy = Path(tmp) / "generated.csv"
-            generate(copy)
-            self.assertEqual(copy.read_text(), CSV.read_text())
+ROOT = Path(__file__).resolve().parents[1]
 
-    def test_complete_disjoint_queries(self):
-        seen = set()
-        for name, count in [("train", 800), ("validation", 100), ("test", 100)]:
-            batch = load(name)
-            self.assertEqual(batch.x.shape, (count * 10, len(FEATURES)))
-            self.assertEqual(batch.groups.tolist(), [10] * count)
-            queries = set(batch.products // 10)
-            self.assertEqual(len(queries), count)
-            self.assertFalse(queries & seen)
-            seen.update(queries)
-        self.assertEqual(seen, set(range(1000)))
 
-    def test_broken_group_rejected(self):
-        with TemporaryDirectory() as tmp:
-            copy = Path(tmp) / "bad.csv"
-            copy.write_text(CSV.read_text().replace("\n0,0,", "\n1,0,", 1))
-            with self.assertRaisesRegex(ValueError, "ten consecutive"):
-                load("train", copy)
+class RankerTest(unittest.TestCase):
+    def test_fixed_data_and_baseline(self):
+        qid, features, grades = ranker.make_data()
+        self.assertEqual(features.shape, (1000, 4))
+        np.testing.assert_array_equal(qid, np.repeat(np.arange(100), 10))
+        for original, held_out in zip((qid, features, grades), evaluator.make_data()):
+            np.testing.assert_array_equal(original, held_out)
+        model = ranker.train()
+        self.assertEqual(model.get_booster().num_boosted_rounds(), 80)
+        metrics = evaluator.evaluate(model)
+        self.assertEqual(set(metrics), {"ndcg_at_10"})
+        self.assertAlmostEqual(metrics["ndcg_at_10"], 0.9758, delta=0.02)
 
-    def test_ndcg_per_query_and_cutoff(self):
-        labels = [3] + [0] * 9
-        perfect = labels
-        sixth = [0] + [1] * 5 + [0] * 4
-        self.assertAlmostEqual(ndcg_at_5(labels * 2, perfect + sixth), 0.5)
-        self.assertAlmostEqual(ndcg_at_5(labels, [1, 2] + [0] * 8), 1 / np.log2(3))
-        self.assertEqual(ndcg_at_5([0] * 10, perfect), 0.0)
+    def test_configure_and_score_worker_payload(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules):
+            root = Path(tmp).resolve() / "ranker-demo-databricks"
+            root.mkdir()
+            for file in ("ranker.py", "evaluator.py"):
+                shutil.copyfile(ROOT / file, root / file)
+                sys.modules.pop(file[:-3], None)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            runtime = DatabricksRuntime(profile="test-profile", job_id=987,
+                volume="/Volumes/test/rsi/inbox/requests")
+            with patch("forgetcode_rsi.app_state._AppClient") as client, contextlib.redirect_stdout(io.StringIO()):
+                app = client.return_value
+                app.evaluation_config.return_value = runtime
+                app.experiment_path.side_effect = lambda name: "/Users/test/" + name
+                main(["init", str(root), "--databricks", "--profile", "test-profile"])
+                app.evaluation_config.assert_called_once_with("test-profile")
 
-    def test_end_to_end(self):
-        with TemporaryDirectory() as tmp:
-            report = run(Path(tmp))
-            self.assertTrue(report["reload_verified"])
-            self.assertTrue((Path(tmp) / "ranker.txt").is_file())
-            self.assertEqual(json.loads((Path(tmp) / "metrics.json").read_text()), report)
-            for name in ("validation", "test"):
-                result = report[name]
-                self.assertGreater(result["ndcg_at_5"], result["text_match_ndcg_at_5"])
-                self.assertLessEqual(result["ndcg_at_5"], 1.0)
-            products = report["top_5"]
-            self.assertEqual(len({p["product_id"] for p in products}), 5)
-            self.assertEqual(products, sorted(products, key=lambda p: -p["score"]))
+            apply = ["git", "apply", str(ROOT / "reference/xgboost.patch")]
+            subprocess.run(apply, cwd=root, check=True)
+            config = (root / "rsi.py").read_text()
+            # Reapplying must fail without modifying the user's configuration.
+            self.assertNotEqual(subprocess.run(apply, cwd=root, capture_output=True).returncode, 0)
+            self.assertEqual((root / "rsi.py").read_text(), config)
+            reference = (ROOT / "reference/rsi.py").read_text().split("\n\n", 1)[1]
+            self.assertEqual(config, reference.replace("'company'", "'test-profile'")
+                .replace("job_id=123", "job_id=987").replace("/Users/example/", "/Users/test/")
+                .replace("/Volumes/example/rsi/evaluations/inbox", runtime.volume))
+
+            research, settings = _project(root)
+            self.assertEqual(research.execution_runtime, runtime)
+            self.assertEqual(research.metric, "ndcg_at_10")
+            self.assertEqual(research.agent_runtime.agent, "codex")
+            self.assertEqual(research.state_backend.profile, "test-profile")
+            self.assertEqual(research.tracker.tracking_uri, "databricks://test-profile")
+            plan = settings["config"]["plan"]
+            self.assertEqual((plan.rounds, plan.branches, plan.max_attempts_per_branch), (1, 1, 1))
+            with patch("forgetcode_rsi.research.require_license"):
+                task = research.prepare(project=root, output_dir=root / "task", signed=True)
+
+            # Replay the two-file request in a clean interpreter without the checkout.
+            payload = json.loads(json.dumps({
+                "program": (task.directory / "init_program.py").read_text(),
+                "evaluator": (task.directory / "scorer.py").read_text(),
+            }))
+            with tempfile.TemporaryDirectory() as worker:
+                for key, source in payload.items():
+                    (Path(worker) / (key + ".py")).write_text(source)
+                output = subprocess.check_output([sys.executable, "-B", "-c",
+                    "import json, runpy; score = runpy.run_path('evaluator.py')['evaluate']; "
+                    "print(json.dumps(score('program.py')))"], cwd=worker, text=True)
+            result = json.loads(output)
+            self.assertEqual(result["combined_score"], result["ndcg_at_10"])
+            self.assertAlmostEqual(result["ndcg_at_10"], 0.9758, delta=0.02)
 
 
 if __name__ == "__main__":

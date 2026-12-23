@@ -1,0 +1,22 @@
+--- a/rsi.py
++++ b/rsi.py
+@@ -3,3 +3,4 @@
+ )
+-from ranker import train, evaluate
++from evaluator import evaluate
++from ranker import train
+
+@@ -11,4 +12,4 @@
+     evaluator=evaluate,
+-    metric="ndcg_at_3",
+-    agent_runtime=LocalRuntime(agent='local'),
++    metric="ndcg_at_10",
++    agent_runtime=LocalRuntime(agent='codex'),
+     # Each evaluation sends the standalone candidate and evaluator to this job.
+@@ -28,4 +29,4 @@
+ research.optimize(
+-    rounds=3, branches=4, attempts=2,
+-    max_workers=1, budget_hours=8,
++    rounds=1, branches=1, attempts=1,
++    max_workers=1, budget_hours=0.5,
+ )
